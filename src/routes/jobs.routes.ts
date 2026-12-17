@@ -11,11 +11,11 @@ import {
   parseAndCreateJob,
   parseRawText,
   updateJob,
-  type SortOption,
 } from "../services/jobService.js";
 import { uploadJobImage } from "../services/profileService.js";
 import { recognizeBuffer } from "../services/ocrService.js";
 import { isSupabaseConfigured } from "../db/supabase.js";
+import { AppError } from "../middleware/errorHandler.js";
 
 // 첨부 상한(5장)과 맞춘다. CLOVA는 유료 API라 호출당 비용 캡 역할도 겸한다.
 const OCR_MAX_FILES = 5;
@@ -34,6 +34,23 @@ const parseSchema = z.object({
 
 const parseTextSchema = z.object({
   raw_text: z.string().min(1),
+});
+
+const listJobsQuerySchema = z.object({
+  folderId: z.string().optional(),
+  uncategorized: z.enum(["true"]).optional(),
+  keywords: z.union([z.string(), z.array(z.string())]).optional(),
+  excludeExpired: z.enum(["true"]).optional(),
+  sort: z.enum([
+    "company_asc",
+    "company_desc",
+    "saved_at_asc",
+    "saved_at_desc",
+    "deadline_asc",
+    "deadline_desc",
+  ]).optional(),
+  limit: z.coerce.number().int().min(1).max(120).default(20),
+  cursor: z.string().optional(),
 });
 
 const updateJobSchema = z.object({
@@ -91,13 +108,11 @@ export async function jobsRoutes(app: FastifyInstance) {
   });
 
   app.get("/jobs", async (request) => {
-    const query = request.query as {
-      folderId?: string;
-      uncategorized?: string;
-      keywords?: string | string[];
-      excludeExpired?: string;
-      sort?: SortOption;
-    };
+    const parsedQuery = listJobsQuerySchema.safeParse(request.query);
+    if (!parsedQuery.success) {
+      throw new AppError(400, "목록 조회 조건이 올바르지 않습니다.", "invalid_query");
+    }
+    const query = parsedQuery.data;
 
     const keywords = query.keywords
       ? Array.isArray(query.keywords)
@@ -111,6 +126,8 @@ export async function jobsRoutes(app: FastifyInstance) {
       keywords,
       excludeExpired: query.excludeExpired === "true",
       sort: query.sort,
+      limit: query.limit,
+      cursor: query.cursor,
     });
   });
 
