@@ -25,7 +25,7 @@ import { fetchAndParse, classifyParseResult, emptyFields } from "./parser/index.
 import { recognizeRemoteImages } from "./ocrService.js";
 import { validateJobUrl } from "./parser/urlValidator.js";
 import { logEvent } from "./analyticsService.js";
-import { resolveJobImage, resolveJobImages, resolveJobsImages } from "./jobImageUrl.js";
+import { resolveJobImage, resolveJobImages } from "./jobImageUrl.js";
 import { validateFolderId } from "./folderService.js";
 import { resolveDeadlineFields } from "../lib/deadlineStatus.js";
 import {
@@ -72,6 +72,51 @@ export interface JobPostingRow {
   saved_at: string;
   updated_at: string;
   job_posting_images?: { id: string; storage_path: string; sort_order: number }[];
+}
+
+type JobCardRow = Pick<
+  JobPostingRow,
+  | "id"
+  | "user_id"
+  | "source_url"
+  | "platform"
+  | "parsing_status"
+  | "parse_failure_reason"
+  | "folder_id"
+  | "company_name"
+  | "job_title"
+  | "recruitment_field"
+  | "industry"
+  | "deadline_raw"
+  | "deadline_date"
+  | "deadline_status"
+  | "competency_keywords"
+  | "is_image_based"
+  | "saved_at"
+  | "updated_at"
+>;
+
+function toJobCardRow(job: JobPostingRow): JobCardRow {
+  return {
+    id: job.id,
+    user_id: job.user_id,
+    source_url: job.source_url,
+    platform: job.platform,
+    parsing_status: job.parsing_status,
+    parse_failure_reason: job.parse_failure_reason,
+    folder_id: job.folder_id,
+    company_name: job.company_name,
+    job_title: job.job_title,
+    recruitment_field: job.recruitment_field,
+    industry: job.industry,
+    deadline_raw: job.deadline_raw,
+    deadline_date: job.deadline_date,
+    deadline_status: job.deadline_status,
+    competency_keywords: job.competency_keywords,
+    is_image_based: job.is_image_based,
+    saved_at: job.saved_at,
+    updated_at: job.updated_at,
+  };
 }
 
 function companySortKey(name: string): string {
@@ -580,16 +625,20 @@ export async function listJobs(
     keywords?: string[];
     excludeExpired?: boolean;
     sort?: SortOption;
+    limit: number;
+    cursor?: string;
   }
 ) {
+  const offset = decodeCursor(options.cursor).offset;
+
   if (!isSupabaseConfigured()) {
-    const jobs = devListJobs(userId, options);
-    return resolveJobsImages(sortJobs(jobs, options.sort ?? "saved_at_desc"));
+    const jobs = sortJobs(devListJobs(userId, options), options.sort ?? "saved_at_desc");
+    return paginateJobCards(jobs.map(toJobCardRow), offset, options.limit);
   }
 
   let query = supabaseAdmin
     .from("job_postings")
-    .select("*, job_posting_images(id, storage_path, sort_order)")
+    .select("id, user_id, source_url, platform, parsing_status, parse_failure_reason, folder_id, company_name, job_title, recruitment_field, industry, deadline_raw, deadline_date, deadline_status, competency_keywords, is_image_based, saved_at, updated_at")
     .eq("user_id", userId);
 
   if (options.uncategorized) {
@@ -615,7 +664,40 @@ export async function listJobs(
   }
 
   jobs = sortJobs(jobs, options.sort ?? "saved_at_desc");
-  return resolveJobsImages(jobs);
+  return paginateJobCards(jobs.map(toJobCardRow), offset, options.limit);
+}
+
+function paginateJobCards<T>(jobs: T[], offset: number, limit: number) {
+  const items = jobs.slice(offset, offset + limit);
+  const nextOffset = offset + items.length;
+  return {
+    items,
+    nextCursor: nextOffset < jobs.length ? encodeCursor({ offset: nextOffset }) : null,
+  };
+}
+
+export function encodeCursor(value: { offset: number }): string {
+  return Buffer.from(JSON.stringify(value)).toString("base64url");
+}
+
+export function decodeCursor(cursor?: string): { offset: number } {
+  if (!cursor) return { offset: 0 };
+  try {
+    const decoded: unknown = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8"));
+    if (
+      typeof decoded === "object" &&
+      decoded !== null &&
+      "offset" in decoded &&
+      typeof decoded.offset === "number" &&
+      Number.isSafeInteger(decoded.offset) &&
+      decoded.offset >= 0
+    ) {
+      return { offset: decoded.offset };
+    }
+  } catch {
+    return { offset: 0 };
+  }
+  return { offset: 0 };
 }
 
 export async function getJob(userId: string, jobId: string) {
